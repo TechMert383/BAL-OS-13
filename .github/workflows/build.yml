@@ -1,5 +1,5 @@
 
-name: BAL OS 13 - AOSP Vanilla
+name: BAL OS 13 - AOSP Vanilla GSI
 
 on:
   workflow_dispatch:
@@ -11,39 +11,52 @@ jobs:
   build:
     name: Build BAL OS 13
     runs-on: self-hosted
-
     timeout-minutes: 1440
 
     steps:
-      - name: Checkout
+      - name: Checkout BAL OS project
         uses: actions/checkout@v4
 
-      - name: Install dependencies
+      - name: Install build dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            git git-lfs curl wget \
-            python3 python-is-python3 \
-            openjdk-11-jdk \
-            repo \
-            bc bison build-essential \
-            ccache flex g++-multilib \
-            gcc-multilib gnupg gperf \
-            lib32ncurses-dev lib32z1-dev \
-            libelf-dev liblz4-tool \
-            libncurses-dev libsdl1.2-dev \
-            libssl-dev libxml2-utils \
-            lzop pngcrush rsync \
-            schedtool squashfs-tools \
-            xsltproc zip zlib1g-dev
+            git git-lfs curl wget python3 python3-pil \
+            openjdk-11-jdk bc bison build-essential \
+            ccache flex g++-multilib gcc-multilib \
+            gnupg gperf imagemagick zip unzip \
+            lib32ncurses-dev lib32z1-dev libelf-dev \
+            liblz4-tool libncurses-dev libssl-dev \
+            libxml2-utils lzop rsync schedtool \
+            squashfs-tools xsltproc zlib1g-dev \
+            fonts-dejavu-core
 
-      - name: Check build resources
+          sudo curl -L \
+            https://storage.googleapis.com/git-repo-downloads/repo \
+            -o /usr/local/bin/repo
+          sudo chmod a+x /usr/local/bin/repo
+
+      - name: Check build machine
         run: |
+          echo "=== RAM ==="
           free -h
-          df -h
-          echo "Checking build machine..."
+          echo "=== DISK ==="
+          df -h "$GITHUB_WORKSPACE"
 
-      - name: Download AOSP 13
+          RAM_GB=$(awk '/MemTotal/ {print int($2/1048576)}' /proc/meminfo)
+          DISK_GB=$(df -BG --output=avail "$GITHUB_WORKSPACE" | tail -1 | tr -dc '0-9')
+
+          if [ "$RAM_GB" -lt 64 ]; then
+            echo "ERROR: At least 64 GB RAM is required."
+            exit 1
+          fi
+
+          if [ "$DISK_GB" -lt 400 ]; then
+            echo "ERROR: At least 400 GB free disk space is required."
+            exit 1
+          fi
+
+      - name: Download Android 13 AOSP
         run: |
           mkdir -p "$GITHUB_WORKSPACE/aosp"
           cd "$GITHUB_WORKSPACE/aosp"
@@ -52,41 +65,104 @@ jobs:
             -u https://android.googlesource.com/platform/manifest \
             -b android13-gsi
 
-          repo sync -c -j8
+          repo sync -c -j8 --force-sync
 
-      - name: Configure AOSP
+      - name: Create BAL OS branding
+        run: |
+          cd "$GITHUB_WORKSPACE/aosp"
+
+          mkdir -p vendor/bal/boot/part0
+
+          cat > vendor/bal/bal_branding.mk <<'EOF'
+          PRODUCT_BRAND := BAL Project
+          PRODUCT_MANUFACTURER := BAL Project
+          PRODUCT_MODEL := BAL OS Device
+
+          PRODUCT_SYSTEM_PROPERTIES += \
+              ro.product.system.device=BEAR12 \
+              ro.product.system.name=bal_arm64_bvN \
+              ro.bal.version=13 \
+              ro.bal.codename=BEAR12 \
+              ro.build.display.id=BAL-OS-13
+
+          PRODUCT_COPY_FILES += \
+              vendor/bal/bootanimation.zip:system/media/bootanimation.zip
+          EOF
+
+          python3 - <<'PY'
+          from PIL import Image, ImageDraw, ImageFont
+
+          import os
+
+          folder = "vendor/bal/boot/part0"
+          font_path = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+
+          for i in range(12):
+              img = Image.new("RGB", (1080, 1920), (7, 10, 20))
+              draw = ImageDraw.Draw(img)
+
+              font = ImageFont.truetype(font_path, 86 + (i % 3) * 3)
+              small = ImageFont.truetype(font_path, 34)
+
+              title = "BAL OS 13"
+              box = draw.textbbox((0, 0), title, font=font)
+              x = (1080 - (box[2] - box[0])) // 2
+
+              draw.text((x, 850), title, font=font, fill=(230, 30, 45))
+              draw.text((390, 970), "BEAR12", font=small,
+                        fill=(220, 225, 240))
+
+              img.save(f"{folder}/{i:05d}.png")
+
+          PY
+
+          printf '1080 1920 30\np 0 0 part0\n' \
+            > vendor/bal/boot/desc.txt
+
+          cd vendor/bal/boot
+          zip -0 -r ../bootanimation.zip desc.txt part0
+
+      - name: Apply BAL product configuration
+        run: |
+          cd "$GITHUB_WORKSPACE/aosp"
+
+          echo "" >> device/generic/common/gsi_arm64.mk
+          echo "# BAL OS 13 branding" >> device/generic/common/gsi_arm64.mk
+          echo '$(call inherit-product, vendor/bal/bal_branding.mk)' \
+            >> device/generic/common/gsi_arm64.mk
+
+      - name: Configure BAL OS build
         run: |
           cd "$GITHUB_WORKSPACE/aosp"
 
           source build/envsetup.sh
           lunch gsi_arm64-userdebug
 
-      - name: Compile AOSP 13 GSI
+      - name: Compile BAL OS 13
         run: |
           cd "$GITHUB_WORKSPACE/aosp"
 
           source build/envsetup.sh
           lunch gsi_arm64-userdebug
 
-          m -j8
+          export USE_CCACHE=1
+          ccache -M 50G
 
-      - name: Prepare BAL OS image
+          m -j"$(nproc)"
+
+      - name: Export BAL OS IMG
         run: |
           cd "$GITHUB_WORKSPACE/aosp"
 
           mkdir -p "$GITHUB_WORKSPACE/output"
 
           cp out/target/product/generic_arm64/system.img \
-            "$GITHUB_WORKSPACE/output/BAL-OS-13-AOSP-BASE.img"
+            "$GITHUB_WORKSPACE/output/bal_arm64_bvN.img"
 
-      - name: Calculate SHA256
-        run: |
           cd "$GITHUB_WORKSPACE/output"
+          sha256sum bal_arm64_bvN.img > SHA256SUMS.txt
 
-          sha256sum BAL-OS-13-AOSP-BASE.img \
-            | tee SHA256SUMS.txt
-
-      - name: Upload BAL OS image
+      - name: Upload BAL OS 13
         uses: actions/upload-artifact@v4
         with:
           name: BAL-OS-13-AOSP-VANILLA
