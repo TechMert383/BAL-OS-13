@@ -1,0 +1,25 @@
+
+name: BAL OS 13 - AOSP Vanilla
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: System information
+        run: |
+          echo "🐻 BAL OS 13"
+          echo "Android: 13"
+          echo "Base: AOSP"
+          echo "Variant: Vanilla"
+          echo "Architecture: ARM64"
+
+      - name: Build status
+        run: |
+          echo "BAL OS build environment ready!"
